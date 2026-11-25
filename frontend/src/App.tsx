@@ -1,18 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import {
-  Send,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  Plus,
-  Search,
-  Upload,
-  LogOut,
-  Bell,
-  X,
-  RefreshCw,
-  Mail,
-} from 'lucide-react';
+import React, { useEffect, useState, useRef } from 'react';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
@@ -22,19 +8,13 @@ interface Sender {
   hourlyLimit: number;
 }
 
-interface SlackIntegration {
-  id: string;
-  channelName: string;
-  webhookUrl: string;
-}
-
-interface UserProfile {
+interface User {
   id: string;
   email: string;
   name: string;
   avatar?: string | null;
   senders: Sender[];
-  slackIntegration?: SlackIntegration | null;
+  slackIntegration?: { webhookUrl: string; channelName: string } | null;
 }
 
 interface EmailJob {
@@ -47,40 +27,82 @@ interface EmailJob {
   sentAt?: string | null;
   error?: string | null;
   sender?: { email: string };
-  senderEmail?: string;
+}
+
+function SparkleDecor() {
+  const stars = [
+    { top: '7%', left: '14%', size: 14, delay: '0s' },
+    { top: '16%', left: '84%', size: 16, delay: '0.8s' },
+    { top: '42%', left: '6%', size: 11, delay: '1.5s' },
+    { top: '68%', left: '91%', size: 15, delay: '2.1s' },
+    { top: '85%', left: '22%', size: 13, delay: '1.1s' },
+    { top: '28%', left: '52%', size: 10, delay: '2.6s' },
+  ];
+  return (
+    <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
+      {stars.map((s, idx) => (
+        <svg
+          key={idx}
+          style={{ top: s.top, left: s.left, width: s.size, height: s.size, animationDelay: s.delay }}
+          className="absolute twinkle-star text-fuchsia-400/60"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+        >
+          <path d="M12 1L14.6 9.4L23 12L14.6 14.6L12 23L9.4 14.6L1 12L9.4 9.4L12 1Z" />
+        </svg>
+      ))}
+    </div>
+  );
 }
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('outbox_token'));
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [loadingUser, setLoadingUser] = useState<boolean>(true);
+  const [user, setUser] = useState<User | null>(null);
+  const [loadingUser, setLoadingUser] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<'scheduled' | 'sent' | 'search'>('scheduled');
-  const [scheduledEmails, setScheduledEmails] = useState<EmailJob[]>([]);
-  const [sentEmails, setSentEmails] = useState<EmailJob[]>([]);
-  const [searchResults, setSearchResults] = useState<EmailJob[]>([]);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<'scheduled' | 'sent'>('scheduled');
+  const [viewMode, setViewMode] = useState<'list' | 'compose' | 'detail'>('list');
+  const [selectedJob, setSelectedJob] = useState<EmailJob | null>(null);
 
-  // Compose Modal state
-  const [showCompose, setShowCompose] = useState<boolean>(false);
-  const [recipientsText, setRecipientsText] = useState<string>('');
-  const [subject, setSubject] = useState<string>('');
-  const [body, setBody] = useState<string>('');
-  const [startTime, setStartTime] = useState<string>('');
-  const [delaySeconds, setDelaySeconds] = useState<number>(2);
-  const [hourlyLimit, setHourlyLimit] = useState<number>(200);
-  const [selectedSenderId, setSelectedSenderId] = useState<string>('');
-  const [submitting, setSubmitting] = useState<boolean>(false);
-  const [formError, setFormError] = useState<string>('');
+  const [scheduledJobs, setScheduledJobs] = useState<EmailJob[]>([]);
+  const [sentJobs, setSentJobs] = useState<EmailJob[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<EmailJob[] | null>(null);
+  const [starredIds, setStarredIds] = useState<Record<string, boolean>>({});
+  const [refreshing, setRefreshing] = useState(false);
 
-  // Slack Modal state
-  const [showSlack, setShowSlack] = useState<boolean>(false);
-  const [webhookUrl, setWebhookUrl] = useState<string>('');
-  const [channelName, setChannelName] = useState<string>('#general');
-  const [savingSlack, setSavingSlack] = useState<boolean>(false);
+  // Login form state (Figma screen 1 visual parity)
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginHint, setLoginHint] = useState('');
 
-  // Capture OAuth token from callback URL
+  // Compose screen state (Figma screens 3 & 4)
+  const [senderId, setSenderId] = useState('');
+  const [recipients, setRecipients] = useState<string[]>([]);
+  const [recipientInput, setRecipientInput] = useState('');
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+  const [delayBetweenSeconds, setDelayBetweenSeconds] = useState(2);
+  const [hourlyLimit, setHourlyLimit] = useState(200);
+  const [startTime, setStartTime] = useState('');
+  const [showSendLater, setShowSendLater] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Slack modal
+  const [showSlackModal, setShowSlackModal] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [channelName, setChannelName] = useState('#campaigns');
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  // Capture OAuth token from /auth/callback?token=...
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const urlToken = params.get('token');
@@ -91,107 +113,143 @@ export function App() {
     }
   }, []);
 
-  const logout = useCallback(() => {
-    localStorage.removeItem('outbox_token');
-    setToken(null);
-    setUser(null);
-  }, []);
-
-  // Fetch logged-in user
+  // Load current user
   useEffect(() => {
     if (!token) {
       setLoadingUser(false);
       return;
     }
-    setLoadingUser(true);
     fetch(`${API_URL}/api/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((res) => {
-        if (!res.ok) throw new Error('Unauthorized');
+        if (!res.ok) throw new Error('Session expired');
         return res.json();
       })
-      .then((data: UserProfile) => {
+      .then((data: User) => {
         setUser(data);
-        if (data.senders?.length > 0) {
-          setSelectedSenderId(data.senders[0].id);
+        if (data.senders?.[0]) {
+          setSenderId(data.senders[0].id);
           setHourlyLimit(data.senders[0].hourlyLimit || 200);
         }
-        if (data.slackIntegration) {
+        if (data.slackIntegration?.webhookUrl) {
           setWebhookUrl(data.slackIntegration.webhookUrl);
-          setChannelName(data.slackIntegration.channelName);
+          setChannelName(data.slackIntegration.channelName || '#campaigns');
         }
       })
-      .catch(() => logout())
+      .catch(() => {
+        localStorage.removeItem('outbox_token');
+        setToken(null);
+      })
       .finally(() => setLoadingUser(false));
-  }, [token, logout]);
+  }, [token]);
 
-  const fetchEmails = useCallback(async () => {
+  const fetchJobs = async (manual = false) => {
     if (!token) return;
-    setRefreshing(true);
+    if (manual) setRefreshing(true);
     try {
       const headers = { Authorization: `Bearer ${token}` };
       const [schedRes, sentRes] = await Promise.all([
         fetch(`${API_URL}/api/emails/scheduled`, { headers }),
         fetch(`${API_URL}/api/emails/sent`, { headers }),
       ]);
-      if (schedRes.ok) setScheduledEmails(await schedRes.json());
-      if (sentRes.ok) setSentEmails(await sentRes.json());
+      if (schedRes.ok) setScheduledJobs(await schedRes.json());
+      if (sentRes.ok) setSentJobs(await sentRes.json());
     } finally {
-      setRefreshing(false);
+      if (manual) setTimeout(() => setRefreshing(false), 300);
     }
-  }, [token]);
+  };
 
-  // Initial load + 4s live polling
   useEffect(() => {
-    if (!user) return;
-    fetchEmails();
-    const interval = setInterval(fetchEmails, 4000);
+    if (!token || !user) return;
+    fetchJobs();
+    const interval = setInterval(() => fetchJobs(), 3000);
     return () => clearInterval(interval);
-  }, [user, fetchEmails]);
+  }, [token, user]);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token || !searchQuery.trim()) return;
-    setActiveTab('search');
-    const res = await fetch(
-      `${API_URL}/api/emails/search?q=${encodeURIComponent(searchQuery.trim())}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-    if (res.ok) {
-      setSearchResults(await res.json());
+  // Search handler
+  useEffect(() => {
+    if (!token || !searchQuery.trim()) {
+      setSearchResults(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      const res = await fetch(`${API_URL}/api/emails/search?q=${encodeURIComponent(searchQuery.trim())}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) setSearchResults(await res.json());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery, token]);
+
+  const handleLogout = () => {
+    localStorage.removeItem('outbox_token');
+    setToken(null);
+    setUser(null);
+  };
+
+  const addRecipientsFromText = (raw: string) => {
+    const parsed = raw
+      .split(/[\s,;\n\r]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.includes('@'));
+    if (parsed.length > 0) {
+      setRecipients((prev) => Array.from(new Set([...prev, ...parsed])));
     }
   };
 
-  const parseRecipients = (raw: string): string[] => {
-    const matches = raw.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g);
-    return matches ? Array.from(new Set(matches)) : [];
+  const handleRecipientKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (['Enter', ',', 'Tab'].includes(e.key)) {
+      if (recipientInput.trim()) {
+        e.preventDefault();
+        addRecipientsFromText(recipientInput);
+        setRecipientInput('');
+      }
+    } else if (e.key === 'Backspace' && !recipientInput && recipients.length > 0) {
+      setRecipients((prev) => prev.slice(0, -1));
+    }
   };
 
-  const handleCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = String(event.target?.result || '');
-      const extracted = parseRecipients(text);
-      const existing = parseRecipients(recipientsText);
-      const merged = Array.from(new Set([...existing, ...extracted]));
-      setRecipientsText(merged.join('\n'));
+    reader.onload = () => {
+      addRecipientsFromText(String(reader.result || ''));
+      showToast(`Imported recipients from ${file.name}`);
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
-  const handleScheduleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError('');
-    const recipients = parseRecipients(recipientsText);
-    if (recipients.length === 0) {
-      setFormError('Please enter or upload at least one valid email address.');
-      return;
+  const applyPresetTime = (hoursTomorrow: number | null) => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    if (hoursTomorrow !== null) {
+      d.setHours(hoursTomorrow, 0, 0, 0);
     }
-    if (!subject.trim() || !body.trim()) {
-      setFormError('Subject and email body are required.');
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const formatted = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    setStartTime(formatted);
+  };
+
+  const insertFormat = (prefix: string, suffix = prefix) => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const selected = body.slice(start, end) || 'text';
+    const next = body.slice(0, start) + prefix + selected + suffix + body.slice(end);
+    setBody(next);
+  };
+
+  const handleScheduleSubmit = async () => {
+    const finalRecipients = [...recipients];
+    if (recipientInput.trim().includes('@')) {
+      finalRecipients.push(recipientInput.trim());
+    }
+    if (finalRecipients.length === 0 || !subject.trim() || !body.trim()) {
+      showToast('Please add at least one recipient, subject, and body.');
       return;
     }
 
@@ -204,29 +262,31 @@ export function App() {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          recipients,
-          subject,
-          body,
+          recipients: Array.from(new Set(finalRecipients)),
+          subject: subject.trim(),
+          body: body.trim(),
           startTime: startTime ? new Date(startTime).toISOString() : undefined,
-          delayBetweenSeconds: Number(delaySeconds),
-          hourlyLimit: Number(hourlyLimit),
-          senderId: selectedSenderId || undefined,
+          delayBetweenSeconds: Number(delayBetweenSeconds) || 2,
+          hourlyLimit: Number(hourlyLimit) || 200,
+          senderId: senderId || undefined,
         }),
       });
+
       const data = await res.json();
-      if (!res.ok) {
-        setFormError(data.error || 'Failed to schedule emails');
-        return;
-      }
-      setShowCompose(false);
-      setRecipientsText('');
+      if (!res.ok) throw new Error(data.error || 'Failed to schedule');
+
+      showToast(`Scheduled ${data.count} email(s) ✨`);
+      setRecipients([]);
+      setRecipientInput('');
       setSubject('');
       setBody('');
       setStartTime('');
+      setShowSendLater(false);
+      setViewMode('list');
       setActiveTab('scheduled');
-      fetchEmails();
-    } catch {
-      setFormError('Network error while scheduling emails.');
+      fetchJobs();
+    } catch (err: any) {
+      showToast(err.message || 'Error scheduling campaign');
     } finally {
       setSubmitting(false);
     }
@@ -234,465 +294,765 @@ export function App() {
 
   const handleSaveSlack = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !webhookUrl.trim()) return;
-    setSavingSlack(true);
-    try {
-      const res = await fetch(`${API_URL}/api/slack/connect`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ webhookUrl: webhookUrl.trim(), channelName }),
-      });
-      if (res.ok) {
-        const integration = await res.json();
-        setUser((prev) => (prev ? { ...prev, slackIntegration: integration } : prev));
-        setShowSlack(false);
-      }
-    } finally {
-      setSavingSlack(false);
+    const res = await fetch(`${API_URL}/api/slack/connect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ webhookUrl, channelName }),
+    });
+    if (res.ok) {
+      showToast('Slack webhook connected ✨');
+      setShowSlackModal(false);
     }
   };
 
-  const handleDisconnectSlack = async () => {
-    if (!token) return;
-    await fetch(`${API_URL}/api/slack/disconnect`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
+  const formatBadgeTime = (iso: string) => {
+    const d = new Date(iso);
+    return d.toLocaleString('en-US', {
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
     });
-    setWebhookUrl('');
-    setUser((prev) => (prev ? { ...prev, slackIntegration: null } : prev));
-    setShowSlack(false);
   };
 
   if (loadingUser) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center">
-        <RefreshCw className="w-6 h-6 animate-spin text-indigo-400" />
+      <div className="min-h-screen starry-canvas flex items-center justify-center">
+        <div className="text-purple-700 font-medium tracking-wide animate-pulse">
+          ✦ Loading Outbox Pulse...
+        </div>
       </div>
     );
   }
 
-  if (!user) {
+  // ==========================================
+  // SCREEN 1: FIGMA LOGIN SCREEN (BABY PINK & LAVENDER)
+  // ==========================================
+  if (!token || !user) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center shadow-xl">
-          <div className="w-12 h-12 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center mx-auto mb-4">
-            <Mail className="w-6 h-6 text-indigo-400" />
+      <div className="min-h-screen starry-canvas relative flex items-center justify-center px-4">
+        <SparkleDecor />
+        <div className="relative z-10 w-full max-w-[420px] shimmer-card border border-pink-200/80 rounded-2xl p-9">
+          <div className="text-center mb-6">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-purple-100/80 text-purple-700 border border-purple-200/70 mb-3">
+              ✦ Outbox Pulse
+            </span>
+            <h1 className="text-[28px] font-bold text-[#2b193d] tracking-tight">Login</h1>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight mb-2">Outbox Pulse</h1>
-          <p className="text-sm text-slate-400 mb-6">
-            Distributed email campaign scheduler with BullMQ rate limiting, Elasticsearch search, and Slack alerts.
-          </p>
+
           <a
             href={`${API_URL}/api/auth/google`}
-            className="w-full inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2.5 px-4 rounded-lg transition"
+            className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg bg-gradient-to-r from-purple-100 via-fuchsia-100 to-pink-100 hover:from-purple-200/80 hover:to-pink-200/80 border border-purple-200/80 text-[#3b1f54] font-medium text-sm transition shadow-sm"
           >
-            Continue with Google
+            <svg className="w-4 h-4" viewBox="0 0 24 24">
+              <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z" />
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.7-.2-2.5H12v4.8h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.8z" />
+              <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.8z" />
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.8C3.5 21.1 7.4 24 12 24z" />
+            </svg>
+            Login with Google
           </a>
+
+          <div className="flex items-center gap-3 my-5">
+            <div className="h-px flex-1 bg-pink-200/80" />
+            <span className="text-xs text-purple-400 font-medium">or sign up through email</span>
+            <div className="h-px flex-1 bg-pink-200/80" />
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setLoginHint('Use "Login with Google" above to sign in with your active OAuth session.');
+            }}
+            className="space-y-3.5"
+          >
+            <input
+              type="email"
+              placeholder="Email ID"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-lg bg-white/85 border border-pink-200/90 text-sm text-purple-950 placeholder-purple-300 focus:outline-none focus:ring-2 focus:ring-fuchsia-300"
+            />
+            <input
+              type="password"
+              placeholder="Password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-lg bg-white/85 border border-pink-200/90 text-sm text-purple-950 placeholder-purple-300 focus:outline-none focus:ring-2 focus:ring-fuchsia-300"
+            />
+            {loginHint && (
+              <p className="text-xs text-fuchsia-700 bg-pink-50 border border-pink-200 rounded-lg px-3 py-2">
+                {loginHint}
+              </p>
+            )}
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-lg shimmer-pill text-white font-semibold text-sm tracking-wide cursor-pointer"
+            >
+              Login
+            </button>
+          </form>
         </div>
       </div>
     );
   }
 
-  const parsedCount = parseRecipients(recipientsText).length;
-  const displayedEmails =
-    activeTab === 'scheduled'
-      ? scheduledEmails
-      : activeTab === 'sent'
-      ? sentEmails
-      : searchResults;
+  const displayedJobs =
+    searchResults !== null
+      ? searchResults
+      : activeTab === 'scheduled'
+      ? scheduledJobs
+      : sentJobs;
 
-  const sentCount = sentEmails.filter((e) => e.status === 'SENT').length;
-  const failedCount = sentEmails.filter((e) => e.status === 'FAILED').length;
-
+  // ==========================================
+  // SCREENS 2, 3 & 4: FIGMA SIDEBAR + DASHBOARD / COMPOSE / DETAIL
+  // ==========================================
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Top Navbar */}
-      <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur sticky top-0 z-10">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center">
-              <Send className="w-4 h-4 text-white" />
+    <div className="min-h-screen starry-canvas relative flex text-[#2e1a47]">
+      <SparkleDecor />
+
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-full shimmer-pill text-white text-xs font-semibold shadow-lg">
+          {toast}
+        </div>
+      )}
+
+      {/* LEFT SIDEBAR (FIGMA SCREEN 2) */}
+      <aside className="relative z-10 w-[250px] shrink-0 shimmer-card border-r border-pink-200/80 flex flex-col justify-between p-4">
+        <div>
+          {/* Brand Logo */}
+          <div className="flex items-center justify-between px-1 mb-5">
+            <div className="flex items-center gap-2">
+              <span className="text-xl font-black tracking-tight bg-gradient-to-r from-purple-700 via-fuchsia-600 to-pink-500 bg-clip-text text-transparent">
+                ONG
+              </span>
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-pink-100 text-fuchsia-700 border border-pink-200">
+                ✦ Pulse
+              </span>
             </div>
-            <span className="font-bold text-lg tracking-tight">Outbox Pulse</span>
+            <button
+              onClick={() => setShowSlackModal(true)}
+              title="Slack Alerts"
+              className="p-1.5 rounded-lg text-purple-500 hover:bg-pink-100/70 transition cursor-pointer"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+              </svg>
+            </button>
           </div>
 
-          <form onSubmit={handleSearch} className="flex-1 max-w-md relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search recipient, subject, or body..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-            />
-          </form>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setShowSlack(true)}
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border transition cursor-pointer ${
-                user.slackIntegration
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-              }`}
-            >
-              <Bell className="w-3.5 h-3.5" />
-              {user.slackIntegration ? `Slack (${user.slackIntegration.channelName})` : 'Slack Alerts'}
-            </button>
-
-            <div className="flex items-center gap-2 pl-2 border-l border-slate-800">
-              {user.avatar && (
-                <img src={user.avatar} alt={user.name} className="w-7 h-7 rounded-full" />
+          {/* User Profile Card */}
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/80 border border-purple-200/70 shadow-sm mb-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {user.avatar ? (
+                <img
+                  src={user.avatar}
+                  alt={user.name}
+                  className="w-9 h-9 rounded-full object-cover ring-2 ring-pink-300 shrink-0"
+                />
+              ) : (
+                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-purple-400 to-pink-400 text-white font-bold text-sm flex items-center justify-center shrink-0">
+                  {user.name?.[0] || 'U'}
+                </div>
               )}
-              <span className="text-sm text-slate-300 hidden sm:inline">{user.name}</span>
-              <button
-                onClick={logout}
-                title="Logout"
-                className="p-1.5 text-slate-400 hover:text-rose-400 transition cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-purple-950 truncate">{user.name}</p>
+                <p className="text-[11px] text-purple-400 truncate">{user.email}</p>
+              </div>
             </div>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="max-w-6xl mx-auto px-4 py-8">
-        {/* Stats + Compose CTA */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3">
-              <div className="text-xs text-slate-400">Queued</div>
-              <div className="text-xl font-bold text-amber-400">{scheduledEmails.length}</div>
-            </div>
-            <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3">
-              <div className="text-xs text-slate-400">Sent</div>
-              <div className="text-xl font-bold text-emerald-400">{sentCount}</div>
-            </div>
-            <div className="bg-slate-900 border border-slate-800 rounded-xl px-4 py-3">
-              <div className="text-xs text-slate-400">Failed</div>
-              <div className="text-xl font-bold text-rose-400">{failedCount}</div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
             <button
-              onClick={fetchEmails}
-              className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800 transition cursor-pointer"
-              title="Refresh"
+              onClick={handleLogout}
+              title="Sign out"
+              className="text-purple-400 hover:text-pink-600 p-1 rounded transition cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
-            </button>
-            <button
-              onClick={() => setShowCompose(true)}
-              className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm px-4 py-2.5 rounded-lg transition cursor-pointer shadow-lg shadow-indigo-600/20"
-            >
-              <Plus className="w-4 h-4" />
-              Compose Campaign
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
             </button>
           </div>
-        </div>
 
-        {/* Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-800 mb-4">
+          {/* Outlined Pill Compose Button (Figma Exact Shape) */}
           <button
-            onClick={() => setActiveTab('scheduled')}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer ${
-              activeTab === 'scheduled'
-                ? 'border-indigo-500 text-indigo-400'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
+            onClick={() => {
+              setViewMode('compose');
+              setShowSendLater(false);
+            }}
+            className="w-full py-2 px-4 rounded-full border-2 border-fuchsia-400 bg-white/85 hover:bg-gradient-to-r hover:from-purple-50 hover:to-pink-50 text-fuchsia-700 font-semibold text-sm transition shadow-sm mb-6 cursor-pointer"
           >
-            <Clock className="w-4 h-4" />
-            Scheduled ({scheduledEmails.length})
+            ✦ Compose
           </button>
-          <button
-            onClick={() => setActiveTab('sent')}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer ${
-              activeTab === 'sent'
-                ? 'border-indigo-500 text-indigo-400'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            Sent & Failed ({sentEmails.length})
-          </button>
-          {searchResults.length > 0 && (
+
+          {/* CORE Navigation */}
+          <div className="space-y-1">
+            <p className="px-2 text-[10px] font-bold tracking-wider uppercase text-purple-400 mb-2">
+              CORE
+            </p>
+
             <button
-              onClick={() => setActiveTab('search')}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition cursor-pointer ${
-                activeTab === 'search'
-                  ? 'border-indigo-500 text-indigo-400'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              onClick={() => {
+                setActiveTab('scheduled');
+                setViewMode('list');
+                setSearchResults(null);
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'scheduled' && viewMode !== 'compose'
+                  ? 'bg-gradient-to-r from-purple-100 to-pink-100 text-purple-900 border border-purple-200/80 shadow-xs'
+                  : 'text-purple-600 hover:bg-white/60'
               }`}
             >
-              <Search className="w-4 h-4" />
-              Search ({searchResults.length})
+              <span className="flex items-center gap-2.5">
+                <svg className="w-4 h-4 text-fuchsia-500" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="9" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 7v5l3 2" />
+                </svg>
+                Scheduled
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] bg-white/90 text-purple-700 font-bold">
+                {scheduledJobs.length}
+              </span>
             </button>
-          )}
+
+            <button
+              onClick={() => {
+                setActiveTab('sent');
+                setViewMode('list');
+                setSearchResults(null);
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'sent' && viewMode !== 'compose'
+                  ? 'bg-gradient-to-r from-purple-100 to-pink-100 text-purple-900 border border-purple-200/80 shadow-xs'
+                  : 'text-purple-600 hover:bg-white/60'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <svg className="w-4 h-4 text-pink-500" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
+                </svg>
+                Sent
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] bg-white/90 text-purple-700 font-bold">
+                {sentJobs.length}
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Email Table */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-          {displayedEmails.length === 0 ? (
-            <div className="p-12 text-center text-slate-400 text-sm">
-              No emails in this view yet. Click <span className="text-indigo-400 font-medium">Compose Campaign</span> to schedule your first batch.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-950/60 text-slate-400 text-xs uppercase border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Recipient</th>
-                    <th className="py-3 px-4">Subject</th>
-                    <th className="py-3 px-4">Sender</th>
-                    <th className="py-3 px-4">Time</th>
-                    <th className="py-3 px-4">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {displayedEmails.map((job) => (
-                    <tr key={job.id} className="hover:bg-slate-800/30 transition">
-                      <td className="py-3 px-4 font-medium text-slate-200">{job.recipient}</td>
-                      <td className="py-3 px-4 text-slate-300 max-w-xs truncate">{job.subject}</td>
-                      <td className="py-3 px-4 text-slate-400 text-xs">
-                        {job.sender?.email || job.senderEmail || '—'}
-                      </td>
-                      <td className="py-3 px-4 text-slate-400 text-xs whitespace-nowrap">
-                        {new Date(job.sentAt || job.scheduledAt).toLocaleString()}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                            job.status === 'SENT'
-                              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                              : job.status === 'FAILED'
-                              ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                              : job.status === 'RATE_LIMITED'
-                              ? 'bg-orange-500/10 text-orange-400 border border-orange-500/20'
-                              : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
-                          }`}
-                        >
-                          {job.status === 'FAILED' && <AlertCircle className="w-3 h-3" />}
-                          {job.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+        <div className="px-2 py-2.5 rounded-xl bg-white/70 border border-pink-200/70 text-[11px] text-purple-500 flex items-center justify-between">
+          <span>Sender active</span>
+          <span className="inline-flex items-center gap-1 font-semibold text-fuchsia-600">
+            <span className="w-2 h-2 rounded-full bg-fuchsia-400 animate-pulse" /> Ready
+          </span>
         </div>
-      </main>
+      </aside>
 
-      {/* Compose / Bulk CSV Modal */}
-      {showCompose && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold">Schedule Email Campaign</h2>
+      {/* RIGHT MAIN WORKSPACE */}
+      <main className="relative z-10 flex-1 flex flex-col min-w-0 bg-white/55 backdrop-blur-sm">
+        {/* ==========================================
+            SCREEN 3 & 4: COMPOSE NEW EMAIL VIEW
+           ========================================== */}
+        {viewMode === 'compose' ? (
+          <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto p-6">
+            {/* Top Compose Header Bar */}
+            <div className="flex items-center justify-between pb-4 border-b border-pink-200/80">
               <button
-                onClick={() => setShowCompose(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                onClick={() => setViewMode('list')}
+                className="flex items-center gap-2.5 text-base font-bold text-purple-950 hover:text-fuchsia-700 transition cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                </svg>
+                Compose New Email
               </button>
+
+              <div className="relative flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach / Upload CSV List"
+                  className="p-2 rounded-full text-purple-500 hover:bg-pink-100/80 transition cursor-pointer"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                  </svg>
+                </button>
+
+                {/* Send Later Clock Trigger */}
+                <button
+                  type="button"
+                  onClick={() => setShowSendLater((prev) => !prev)}
+                  title="Send Later"
+                  className={`p-2 rounded-full transition cursor-pointer ${
+                    startTime || showSendLater
+                      ? 'bg-purple-100 text-fuchsia-700 ring-2 ring-fuchsia-300'
+                      : 'text-purple-500 hover:bg-pink-100/80'
+                  }`}
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                    <circle cx="12" cy="12" r="9" />
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 7v5l3 2" />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleScheduleSubmit}
+                  className="px-5 py-2 rounded-full border-2 border-fuchsia-400 bg-gradient-to-r from-purple-100 to-pink-100 hover:from-purple-500 hover:to-pink-500 text-fuchsia-800 hover:text-white font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {submitting ? 'Scheduling...' : startTime ? 'Send Later ✦' : 'Send ✦'}
+                </button>
+
+                {/* FIGMA SCREEN 4: SEND LATER POPOVER */}
+                {showSendLater && (
+                  <div className="absolute right-0 top-12 z-30 w-72 shimmer-card border border-purple-200 rounded-2xl p-4 shadow-xl">
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="text-sm font-bold text-purple-950">Send Later</span>
+                      {startTime && (
+                        <button
+                          type="button"
+                          onClick={() => setStartTime('')}
+                          className="text-[11px] text-pink-600 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    <input
+                      type="datetime-local"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-white border border-pink-200 text-xs text-purple-950 mb-3 focus:outline-none focus:ring-2 focus:ring-fuchsia-300"
+                    />
+
+                    <div className="space-y-1 text-xs text-purple-800 mb-4">
+                      <button
+                        type="button"
+                        onClick={() => applyPresetTime(null)}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-pink-100/80 transition cursor-pointer"
+                      >
+                        Tomorrow
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetTime(10)}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-pink-100/80 transition cursor-pointer"
+                      >
+                        Tomorrow, 10:00 AM
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetTime(11)}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-pink-100/80 transition cursor-pointer"
+                      >
+                        Tomorrow, 11:00 AM
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetTime(15)}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-pink-100/80 transition cursor-pointer"
+                      >
+                        Tomorrow, 3:00 PM
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-pink-200/70">
+                      <button
+                        type="button"
+                        onClick={() => setShowSendLater(false)}
+                        className="px-3 py-1.5 rounded-full text-xs text-purple-600 hover:bg-purple-50 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowSendLater(false)}
+                        className="px-4 py-1.5 rounded-full shimmer-pill text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Done
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
-            {formError && (
-              <div className="mb-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                {formError}
-              </div>
-            )}
-
-            <form onSubmit={handleScheduleSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">From Sender</label>
+            {/* Compose Form Fields */}
+            <div className="mt-4 shimmer-card border border-pink-200/80 rounded-2xl p-6 space-y-4">
+              {/* From */}
+              <div className="flex items-center gap-4 pb-3 border-b border-pink-100">
+                <label className="w-20 text-xs font-semibold text-purple-400">From</label>
                 <select
-                  value={selectedSenderId}
-                  onChange={(e) => setSelectedSenderId(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200"
+                  value={senderId}
+                  onChange={(e) => setSenderId(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg bg-purple-50/80 border border-purple-200/70 text-xs font-medium text-purple-900 focus:outline-none"
                 >
-                  {user.senders.map((s) => (
+                  {user.senders?.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.email} (Limit: {s.hourlyLimit}/hr)
+                      {s.email}
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-medium text-slate-400">
-                    Recipients ({parsedCount} detected)
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-xs text-indigo-400 hover:text-indigo-300 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    Upload CSV / TXT
-                    <input
-                      type="file"
-                      accept=".csv,.txt"
-                      onChange={handleCsvUpload}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                <textarea
-                  rows={3}
-                  value={recipientsText}
-                  onChange={(e) => setRecipientsText(e.target.value)}
-                  placeholder="alice@example.com, bob@example.com (or upload a CSV file)"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Subject</label>
-                <input
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Quick follow-up from ReachInbox"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Body</label>
-                <textarea
-                  rows={4}
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  placeholder="Hi there, reaching out regarding..."
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Start Time (optional)
-                  </label>
+              {/* To + Upload List */}
+              <div className="flex items-start justify-between gap-4 pb-3 border-b border-pink-100">
+                <div className="flex items-center flex-wrap gap-1.5 flex-1">
+                  <label className="w-20 text-xs font-semibold text-purple-400">To</label>
+                  {recipients.map((email) => (
+                    <span
+                      key={email}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-purple-100 to-pink-100 border border-fuchsia-300/70 text-xs font-medium text-purple-900"
+                    >
+                      {email}
+                      <button
+                        type="button"
+                        onClick={() => setRecipients((prev) => prev.filter((r) => r !== email))}
+                        className="text-fuchsia-600 hover:text-pink-800 font-bold cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
                   <input
-                    type="datetime-local"
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200"
+                    type="text"
+                    placeholder={recipients.length === 0 ? 'recipient@example.com (press Enter or comma)' : 'Add more...'}
+                    value={recipientInput}
+                    onChange={(e) => setRecipientInput(e.target.value)}
+                    onKeyDown={handleRecipientKeyDown}
+                    onBlur={() => {
+                      if (recipientInput.trim()) {
+                        addRecipientsFromText(recipientInput);
+                        setRecipientInput('');
+                      }
+                    }}
+                    className="flex-1 min-w-[180px] bg-transparent text-xs text-purple-950 placeholder-purple-300 focus:outline-none py-1"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Delay Between (sec)
-                  </label>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv,.txt"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-fuchsia-600 hover:text-purple-800 px-2.5 py-1 rounded-lg hover:bg-pink-50 transition cursor-pointer"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                    </svg>
+                    Upload List
+                  </button>
+                </div>
+              </div>
+
+              {/* Subject */}
+              <div className="flex items-center gap-4 pb-3 border-b border-pink-100">
+                <label className="w-20 text-xs font-semibold text-purple-400">Subject</label>
+                <input
+                  type="text"
+                  placeholder="Subject"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="flex-1 bg-transparent text-xs font-medium text-purple-950 placeholder-purple-300 focus:outline-none"
+                />
+              </div>
+
+              {/* Delay between 2 emails & Hourly Limit */}
+              <div className="flex flex-wrap items-center gap-6 pb-3 border-b border-pink-100 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-semibold text-purple-800">Delay between 2 emails</span>
                   <input
                     type="number"
                     min={1}
-                    value={delaySeconds}
-                    onChange={(e) => setDelaySeconds(Number(e.target.value))}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200"
+                    value={delayBetweenSeconds}
+                    onChange={(e) => setDelayBetweenSeconds(Number(e.target.value))}
+                    className="w-16 px-2.5 py-1 rounded-lg bg-white border border-pink-200 text-center font-semibold text-purple-900 focus:outline-none"
                   />
+                  <span className="text-purple-400">sec</span>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Hourly Limit
-                  </label>
+
+                <div className="flex items-center gap-2.5">
+                  <span className="font-semibold text-purple-800">Hourly Limit</span>
                   <input
                     type="number"
                     min={1}
                     value={hourlyLimit}
                     onChange={(e) => setHourlyLimit(Number(e.target.value))}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200"
+                    className="w-20 px-2.5 py-1 rounded-lg bg-white border border-pink-200 text-center font-semibold text-purple-900 focus:outline-none"
                   />
                 </div>
+
+                {startTime && (
+                  <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700 font-medium">
+                    Scheduled: {new Date(startTime).toLocaleString()}
+                  </span>
+                )}
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCompose(false)}
-                  className="px-4 py-2 rounded-lg text-sm text-slate-300 hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm px-5 py-2 rounded-lg transition cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  {submitting ? 'Scheduling...' : `Schedule (${parsedCount})`}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Slack Integration Modal */}
-      {showSlack && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold">Slack Alert Webhook</h2>
-              <button
-                onClick={() => setShowSlack(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleSaveSlack} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">
-                  Incoming Webhook URL
-                </label>
-                <input
-                  type="url"
-                  required
-                  value={webhookUrl}
-                  onChange={(e) => setWebhookUrl(e.target.value)}
-                  placeholder="https://hooks.slack.com/services/..."
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200"
+              {/* Body Editor + Formatting Toolbar */}
+              <div className="rounded-xl bg-white/80 border border-pink-200/80 p-3">
+                <textarea
+                  ref={bodyRef}
+                  rows={9}
+                  placeholder="Type Your Reply..."
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  className="w-full bg-transparent text-sm text-purple-950 placeholder-purple-300 focus:outline-none resize-none"
                 />
+
+                {/* Formatting Bar (Figma Screen 3 & 4) */}
+                <div className="flex items-center gap-3 pt-2.5 border-t border-pink-100 text-purple-400 text-xs">
+                  <button type="button" onClick={() => insertFormat('**')} className="hover:text-fuchsia-600 font-bold px-1.5 py-0.5 rounded hover:bg-pink-50 cursor-pointer">
+                    B
+                  </button>
+                  <button type="button" onClick={() => insertFormat('_')} className="hover:text-fuchsia-600 italic px-1.5 py-0.5 rounded hover:bg-pink-50 cursor-pointer">
+                    I
+                  </button>
+                  <button type="button" onClick={() => insertFormat('<u>', '</u>')} className="hover:text-fuchsia-600 underline px-1.5 py-0.5 rounded hover:bg-pink-50 cursor-pointer">
+                    U
+                  </button>
+                  <button type="button" onClick={() => insertFormat('~~')} className="hover:text-fuchsia-600 line-through px-1.5 py-0.5 rounded hover:bg-pink-50 cursor-pointer">
+                    S
+                  </button>
+                  <span className="h-3.5 w-px bg-pink-200" />
+                  <button type="button" onClick={() => insertFormat('\n• ', '')} className="hover:text-fuchsia-600 px-1.5 py-0.5 rounded hover:bg-pink-50 cursor-pointer">
+                    • List
+                  </button>
+                  <button type="button" onClick={() => insertFormat('[', '](https://)')} className="hover:text-fuchsia-600 px-1.5 py-0.5 rounded hover:bg-pink-50 cursor-pointer">
+                    Link
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1">Channel Name</label>
+            </div>
+          </div>
+        ) : viewMode === 'detail' && selectedJob ? (
+          /* ==========================================
+             SCREEN 3B: EMAIL DETAIL VIEW
+             ========================================== */
+          <div className="flex-1 max-w-4xl w-full mx-auto p-6">
+            <div className="flex items-center justify-between pb-4 border-b border-pink-200/80 mb-6">
+              <button
+                onClick={() => {
+                  setSelectedJob(null);
+                  setViewMode('list');
+                }}
+                className="flex items-center gap-2.5 text-base font-bold text-purple-950 hover:text-fuchsia-700 transition cursor-pointer"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                </svg>
+                {selectedJob.subject}
+              </button>
+
+              <span className="px-3 py-1 rounded-full text-xs font-semibold bg-purple-100 text-purple-800 border border-purple-200">
+                {selectedJob.status}
+              </span>
+            </div>
+
+            <div className="shimmer-card border border-pink-200/80 rounded-2xl p-6">
+              <div className="flex items-center justify-between mb-5">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-fuchsia-400 to-purple-500 text-white font-bold flex items-center justify-center">
+                    {selectedJob.recipient[0]?.toUpperCase()}
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold text-purple-950">To: {selectedJob.recipient}</p>
+                    <p className="text-xs text-purple-400">
+                      From: {selectedJob.sender?.email || user.senders?.[0]?.email}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs text-purple-400">
+                  {new Date(selectedJob.sentAt || selectedJob.scheduledAt).toLocaleString()}
+                </span>
+              </div>
+
+              <div className="text-sm text-purple-950 whitespace-pre-wrap leading-relaxed border-t border-pink-100 pt-4">
+                {selectedJob.body}
+              </div>
+
+              {selectedJob.error && (
+                <div className="mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  Error: {selectedJob.error}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* ==========================================
+             SCREEN 2: SEARCH BAR + EMAIL LIST TABLE
+             ========================================== */
+          <div className="flex-1 flex flex-col">
+            {/* Top Search & Refresh Bar */}
+            <header className="px-6 py-4 border-b border-pink-200/70 flex items-center gap-3">
+              <div className="relative flex-1 max-w-xl">
+                <svg
+                  className="w-4 h-4 text-purple-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  viewBox="0 0 24 24"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35" />
+                </svg>
                 <input
                   type="text"
-                  value={channelName}
-                  onChange={(e) => setChannelName(e.target.value)}
-                  placeholder="#outbox-alerts"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search recipient, subject, or body..."
+                  className="w-full pl-10 pr-4 py-2 rounded-full bg-white/85 border border-pink-200/90 text-xs text-purple-950 placeholder-purple-300 focus:outline-none focus:ring-2 focus:ring-fuchsia-300 shadow-2xs"
                 />
               </div>
-              <div className="flex items-center justify-between pt-2">
-                {user.slackIntegration ? (
-                  <button
-                    type="button"
-                    onClick={handleDisconnectSlack}
-                    className="text-xs text-rose-400 hover:underline cursor-pointer"
-                  >
-                    Disconnect
-                  </button>
-                ) : (
-                  <span />
-                )}
-                <button
-                  type="submit"
-                  disabled={savingSlack}
-                  className="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-4 py-2 rounded-lg cursor-pointer"
+
+              <button
+                onClick={() => fetchJobs(true)}
+                title="Refresh"
+                className="p-2 rounded-full bg-white/85 border border-pink-200 text-purple-500 hover:text-fuchsia-600 transition cursor-pointer"
+              >
+                <svg
+                  className={`w-4 h-4 ${refreshing ? 'animate-spin text-fuchsia-600' : ''}`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  viewBox="0 0 24 24"
                 >
-                  {savingSlack ? 'Saving...' : 'Save Webhook'}
-                </button>
-              </div>
-            </form>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </button>
+            </header>
+
+            {/* Email Rows */}
+            <div className="flex-1 divide-y divide-pink-100/90">
+              {displayedJobs.length === 0 ? (
+                <div className="h-72 flex flex-col items-center justify-center text-center px-4">
+                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-purple-100 to-pink-100 border border-pink-200 flex items-center justify-center text-fuchsia-500 text-lg mb-3">
+                    ✦
+                  </div>
+                  <p className="text-sm font-semibold text-purple-900">
+                    No {activeTab === 'scheduled' ? 'scheduled' : 'sent'} emails yet
+                  </p>
+                  <p className="text-xs text-purple-400 mt-1">
+                    Click <span className="font-semibold text-fuchsia-600">✦ Compose</span> in the sidebar to schedule your next batch.
+                  </p>
+                </div>
+              ) : (
+                displayedJobs.map((job) => {
+                  const isScheduledLike = ['SCHEDULED', 'SENDING', 'RATE_LIMITED'].includes(job.status);
+                  return (
+                    <div
+                      key={job.id}
+                      onClick={() => {
+                        setSelectedJob(job);
+                        setViewMode('detail');
+                      }}
+                      className="px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-gradient-to-r hover:from-purple-50/80 hover:to-pink-50/80 transition cursor-pointer"
+                    >
+                      <div className="flex items-center gap-4 min-w-0 flex-1">
+                        <span className="w-48 shrink-0 text-xs font-semibold text-purple-950 truncate">
+                          To: {job.recipient}
+                        </span>
+
+                        {isScheduledLike ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                            🕒 {formatBadgeTime(job.scheduledAt)}
+                            {job.status === 'RATE_LIMITED' ? ' · Rate Limited' : ''}
+                          </span>
+                        ) : (
+                          <span
+                            className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                              job.status === 'SENT'
+                                ? 'bg-purple-100/80 text-purple-700 border-purple-200'
+                                : 'bg-rose-100 text-rose-700 border-rose-200'
+                            }`}
+                          >
+                            {job.status === 'SENT' ? 'Sent' : 'Failed'}
+                          </span>
+                        )}
+
+                        <p className="text-xs truncate text-purple-900">
+                          <span className="font-bold">{job.subject}</span>
+                          <span className="text-purple-400"> - {job.body}</span>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setStarredIds((prev) => ({ ...prev, [job.id]: !prev[job.id] }));
+                        }}
+                        className={`text-sm transition cursor-pointer ${
+                          starredIds[job.id] ? 'text-amber-400' : 'text-purple-200 hover:text-fuchsia-400'
+                        }`}
+                      >
+                        ★
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
+        )}
+      </main>
+
+      {/* SLACK ALERTS MODAL */}
+      {showSlackModal && (
+        <div className="fixed inset-0 z-40 bg-purple-950/25 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveSlack}
+            className="w-full max-w-md shimmer-card border border-pink-200 rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-purple-950">✦ Slack Delivery Alerts</h3>
+              <button
+                type="button"
+                onClick={() => setShowSlackModal(false)}
+                className="text-purple-400 hover:text-pink-600 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+            <input
+              type="url"
+              required
+              placeholder="https://hooks.slack.com/services/..."
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-white border border-pink-200 text-xs text-purple-950"
+            />
+            <input
+              type="text"
+              placeholder="#campaigns"
+              value={channelName}
+              onChange={(e) => setChannelName(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-white border border-pink-200 text-xs text-purple-950"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSlackModal(false)}
+                className="px-4 py-1.5 rounded-full text-xs text-purple-600 hover:bg-purple-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-1.5 rounded-full shimmer-pill text-white text-xs font-semibold cursor-pointer"
+              >
+                Save Webhook
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
