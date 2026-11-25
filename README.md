@@ -3,7 +3,7 @@
 Distributed email campaign scheduler built with **React (Vite + TypeScript + Tailwind CSS)**, **Express + TypeScript**, **BullMQ + Redis**, **Prisma**, and **Ethereal SMTP**.
 
 ---
-
+Attached my google drive video : https://drive.google.com/file/d/1AI7ZFRUlTG53F49AVTycC5aHLMoI-eBb/view?usp=sharing
 ## 1. How to Run Backend (Express, Redis, DB, BullMQ Worker)
 
 1. Install dependencies:
