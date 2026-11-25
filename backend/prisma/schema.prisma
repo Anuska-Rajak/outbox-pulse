@@ -1,0 +1,72 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum JobStatus {
+  SCHEDULED
+  SENDING
+  RATE_LIMITED
+  SENT
+  FAILED
+}
+
+model User {
+  id               String            @id @default(uuid())
+  googleId         String            @unique
+  email            String            @unique
+  name             String
+  avatar           String?
+  senders          Sender[]
+  emailJobs        EmailJob[]
+  slackIntegration SlackIntegration?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+}
+
+model Sender {
+  id          String     @id @default(uuid())
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email       String
+  smtpUser    String
+  smtpPass    String
+  hourlyLimit Int        @default(200)
+  emailJobs   EmailJob[]
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@unique([userId, email])
+}
+
+model EmailJob {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  senderId    String
+  sender      Sender    @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  recipient   String
+  subject     String
+  body        String
+  status      JobStatus @default(SCHEDULED)
+  scheduledAt DateTime
+  sentAt      DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model SlackIntegration {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken String
+  webhookUrl  String
+  channelName String   @default("#general")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
